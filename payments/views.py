@@ -1,64 +1,62 @@
 import requests
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
+from django.views.decorators.csrf import csrf_exempt
+from django.http import JsonResponse
 from django.conf import settings
+import base64
+from datetime import datetime
+import json
+def generate_password():
+    timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+    data_to_encode = f"{settings.MPESA_SHORTCODE}{settings.MPESA_PASSKEY}{timestamp}"
+    encoded_string = base64.b64encode(data_to_encode.encode()).decode('utf-8')
+    return encoded_string, timestamp
 
-from .utils import generate_timestamp, generate_password
-from .auth import get_access_token
+@csrf_exempt
+def lipa_na_mpesa(request):
+    if request.method == "POST":
+        body = json.loads(request.body)
+        amount = body.get("amount")
+        phone_number = body.get("phone_number")
 
-@api_view(["POST"])
-def stk_push(request):
-    phone = request.data.get("phone")
-    amount = request.data.get("amount")
-
-    # Validate input
-    if not phone or not amount:
-        return Response({"error": "Phone and amount are required"}, status=400)
-    try:
-        amount = int(amount)
-    except ValueError:
-        return Response({"error": "Amount must be a number"}, status=400)
-
-    # Normalize phone number to 254 format
-    if phone.startswith("0"):
-        phone = "254" + phone[1:]
-
-    access_token = get_access_token()
-    timestamp = generate_timestamp()
-    password = generate_password(timestamp)
-
-    payload = {
-        "BusinessShortCode": settings.BUSINESS_SHORTCODE,
-        "Password": password,
-        "Timestamp": timestamp,
-        "TransactionType": "CustomerPayBillOnline",
-        "Amount": amount,
-        "PartyA": phone,
-        "PartyB": settings.BUSINESS_SHORTCODE,
-        "PhoneNumber": phone,
-        "CallBackURL": settings.MPESA_CALLBACK_URL,
-        "AccountReference": "ShopX",
-        "TransactionDesc": "ShopX Payment"
-    }
-
-    headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Content-Type": "application/json"
-    }
-
-    try:
-        response = requests.post(
-            "https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest",
-            json=payload,
-            headers=headers,
-            timeout=30
+        if not amount or not phone_number:
+            return JsonResponse({"error": "Amount and phone number required"}, status=400)
+        auth_response = requests.get(
+            f"{settings.MPESA_BASE_URL}/oauth/v1/generate?grant_type=client_credentials",
+            auth=(settings.MPESA_CONSUMER_KEY, settings.MPESA_CONSUMER_SECRET)
         )
-        return Response(response.json())
-    except requests.RequestException as e:
-        return Response({"error": str(e)}, status=500)
+        access_token = auth_response.json().get("access_token")
+
+        password, timestamp = generate_password()
+
+        stk_push_payload = {
+            "BusinessShortCode": settings.MPESA_SHORTCODE,
+            "Password": password,
+            "Timestamp": timestamp,
+            "TransactionType": "CustomerPayBillOnline",
+            "Amount": amount,
+            "PartyA": phone_number,
+            "PartyB": settings.MPESA_SHORTCODE,
+            "PhoneNumber": phone_number,
+            "CallBackURL": "https://your-ngrok-url.com/mpesa/callback/",
+            "AccountReference": "Order Payment",
+            "TransactionDesc": "Payment for order"
+        }
+
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json"
+        }
+
+        response = requests.post(f"{settings.MPESA_BASE_URL}/mpesa/stkpush/v1/processrequest",
+                                 json=stk_push_payload, headers=headers)
+
+        return JsonResponse(response.json())
+    return JsonResponse({"error": "Invalid method"}, status=405)
 
 
-@api_view(["POST"])
+@csrf_exempt
 def mpesa_callback(request):
-    print("MPESA CALLBACK DATA:", request.data)
-    return Response({"ResultCode": 0, "ResultDesc": "Accepted"})
+    data = json.loads(request.body)
+    # TODO: 
+    print("MPESA callback:", data)
+    return JsonResponse({"status": "success"})
